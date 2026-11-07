@@ -8,7 +8,8 @@ Catalog caveats worth keeping (found by measuring the audio, not by trusting a 2
 * ``deepgram/aura-2`` + ``aura-2-thalia-en`` (the defaults) speak multi-sentence input in full.
 * ``hexgrad/kokoro-82m`` returns **the first sentence only** — the same ~1.6 s clip for very
   different inputs.
-* ``google/gemini-3.1-flash-tts-preview`` rejects mp3 and requires ``pcm``.
+* ``google/gemini-3.1-flash-tts-preview`` rejects mp3 and requires ``pcm`` — set
+  ``tts.openrouter.response_format: pcm`` and the core converts the samples locally (see ``tts_core``).
 """
 
 from __future__ import annotations

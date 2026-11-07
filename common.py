@@ -60,6 +60,16 @@ NATIVE_SPEED_RANGES: Dict[str, tuple] = {
     "hexgrad/kokoro-82m": (0.25, 3.0),
 }
 
+# Speech container. Hermes' playback and delivery paths expect mp3, so that stays the default; but
+# some models (the Gemini TTS family) reject mp3 outright and return raw PCM instead. A PCM response
+# is read as signed 16-bit little-endian mono and converted to mp3 locally before anything is written,
+# which keeps every downstream path — volume, time-stretch, gateway delivery — unchanged.
+RESPONSE_FORMATS = ("mp3", "pcm")
+DEFAULT_RESPONSE_FORMAT = "mp3"
+DEFAULT_PCM_SAMPLE_RATE = 24000
+MIN_PCM_SAMPLE_RATE = 8000
+MAX_PCM_SAMPLE_RATE = 192000
+
 # Every transcription model on OpenRouter when this was written; feeds ``list_models()`` and the CLI
 # pickers, which take slugs verbatim.
 STT_CATALOG = (
@@ -693,6 +703,31 @@ def resolve_stt_settings(explicit_config: str = "") -> Dict[str, str]:
     }
 
 
+def validate_response_format(value: Any) -> str:
+    """Return the normalised speech container, or raise for an unsupported one.
+
+    Only ``mp3`` and ``pcm`` are accepted: those are the two response shapes this plugin handles, and
+    silently falling back to mp3 would hide a typo behind a billable request that then fails upstream
+    (or, worse, returns PCM written into an `.mp3`).
+    """
+    normalized = value.strip().lower() if isinstance(value, str) else value
+    if normalized not in RESPONSE_FORMATS:
+        raise ValueError("tts.openrouter.response_format must be 'mp3' or 'pcm'")
+    return normalized
+
+
+def validate_pcm_sample_rate(value: Any) -> int:
+    """Return *value* when it is a usable PCM rate.
+
+    ``type(value) is int`` deliberately rejects booleans (a ``bool`` is an ``int`` subclass) and
+    numeric strings: ``pcm_sample_rate`` describes how to read the bytes, so guessing would produce
+    pitched-up or slowed-down speech rather than an error.
+    """
+    if type(value) is not int or not MIN_PCM_SAMPLE_RATE <= value <= MAX_PCM_SAMPLE_RATE:
+        raise ValueError("tts.openrouter.pcm_sample_rate must be an integer from 8000 to 192000 Hz")
+    return value
+
+
 def resolve_tts_settings(explicit_config: str = "") -> Dict[str, Any]:
     section = _section("tts", explicit_config)
     per_provider = _per_provider(section)
@@ -712,6 +747,12 @@ def resolve_tts_settings(explicit_config: str = "") -> Dict[str, Any]:
         volume = max(0.0, min(MAX_TTS_VOLUME, float(volume)))
     except (TypeError, ValueError):
         volume = 1.0
+    # The container the model returns. Kept unvalidated here so a bad value reaches the synthesis
+    # gate (which rejects it with the setting's name) instead of being silently replaced by mp3.
+    response_format: Any = per_provider.get("response_format", DEFAULT_RESPONSE_FORMAT)
+    if isinstance(response_format, str):
+        response_format = response_format.strip().lower() or DEFAULT_RESPONSE_FORMAT
+    pcm_sample_rate: Any = per_provider.get("pcm_sample_rate", DEFAULT_PCM_SAMPLE_RATE)
     return {
         "model": _first_string(per_provider.get("model"), _command_block(section).get("model"))
                  or DEFAULT_TTS_MODEL,
@@ -720,6 +761,8 @@ def resolve_tts_settings(explicit_config: str = "") -> Dict[str, Any]:
         "base_url": _first_string(per_provider.get("base_url")).rstrip("/") or DEFAULT_TTS_BASE_URL,
         "speed": speed,
         "volume": volume,
+        "response_format": response_format,
+        "pcm_sample_rate": pcm_sample_rate,
         "api_key": api_key(),
     }
 
@@ -821,6 +864,41 @@ def prepare_audio(src: str) -> str:
     if proc.returncode == 0 and out.exists() and out.stat().st_size > 44:
         return str(out)
     return src
+
+
+def pcm16le_to_mp3(pcm: bytes, *, sample_rate: int, ffmpeg: Optional[str] = None) -> bytes:
+    """Convert signed 16-bit little-endian mono PCM to MP3 bytes with ffmpeg.
+
+    PCM-only speech models return raw samples that neither Hermes' playback paths nor an `.mp3`
+    extension can use, so the conversion happens before anything is written. ``libmp3lame`` is
+    required (the Homebrew and most distribution builds carry it). Failures raise: returning the raw
+    samples would leave a file that looks written but will not play.
+    """
+    if not pcm:
+        raise RuntimeError("PCM speech returned no audio")
+    if len(pcm) % 2:
+        raise RuntimeError("PCM speech returned an incomplete 16-bit sample")
+    rate = validate_pcm_sample_rate(sample_rate)
+    binary = ffmpeg or ffmpeg_path()
+    if not binary:
+        raise RuntimeError("PCM speech output requires ffmpeg for local MP3 conversion")
+    try:
+        proc = subprocess.run(
+            [
+                binary, "-hide_banner", "-loglevel", "error",
+                "-f", "s16le", "-ar", str(rate), "-ac", "1", "-i", "pipe:0",
+                "-c:a", "libmp3lame", "-f", "mp3", "pipe:1",
+            ],
+            input=pcm,
+            capture_output=True,
+            timeout=180,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("PCM-to-MP3 conversion could not complete") from exc
+    if proc.returncode != 0 or not proc.stdout:
+        detail = proc.stderr.decode("utf-8", errors="replace")[:400]
+        raise RuntimeError(f"PCM-to-MP3 conversion failed: {detail}")
+    return proc.stdout
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -960,12 +1038,15 @@ def transcribe_request(audio_path: str, *, model: str, language: str, base_url: 
 
 
 def synthesize_request(text: str, *, model: str, voice: str, speed: Any, base_url: str, key: str,
-                       instructions: str = "", response_format: str = "mp3") -> bytes:
-    """POST to ``/audio/speech`` and return the audio bytes (mp3 unless told otherwise).
+                       instructions: str = "", response_format: str = DEFAULT_RESPONSE_FORMAT) -> bytes:
+    """POST to ``/audio/speech`` and return the audio bytes.
 
-    ``response_format`` is left at mp3 deliberately: it is what the shipped default model was
-    verified with, and some catalog models reject anything else (gemini wants ``pcm``).
+    ``response_format`` defaults to mp3 because that is what Hermes plays; a PCM-only model is asked
+    for ``pcm`` instead and the caller converts the bytes before writing (see
+    ``pcm16le_to_mp3``). The format is validated here as well, so no request is made for a value
+    the endpoint would reject.
     """
+    response_format = validate_response_format(response_format)
     body: Dict[str, Any] = {"model": model, "input": text, "response_format": response_format}
     if voice and voice.strip():
         # Omitted, not empty: models that publish no voices speak with the provider default, and an

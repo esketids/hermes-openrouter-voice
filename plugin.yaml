@@ -1,6 +1,6 @@
 name: openrouter-voice
-version: 1.7.0
-description: "OpenRouter for both voice directions — stt.provider / tts.provider = openrouter, reusing OPENROUTER_API_KEY. Handles the request shapes these endpoints actually accept (json/verbose_json transcription, 16 kHz mono WAV where a model demands it, vendor-prefixed speech slugs with model-specific voices). Ships the stt.providers / tts.providers command shims that make both names selectable in the desktop Voice tab."
+version: 1.8.0
+description: "OpenRouter for both voice directions — stt.provider / tts.provider = openrouter, reusing OPENROUTER_API_KEY. Handles the request shapes these endpoints actually accept (json/verbose_json transcription, 16 kHz mono WAV where a model demands it, vendor-prefixed speech slugs with model-specific voices, and local mp3 conversion for PCM-only speech models). Ships the stt.providers / tts.providers command shims that make both names selectable in the desktop Voice tab."
 author: "esketids"
 license: "MIT"
 homepage: "https://github.com/esketids/hermes-openrouter-voice"

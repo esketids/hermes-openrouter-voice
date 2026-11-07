@@ -3,7 +3,7 @@
   "label": "OpenRouter Voice",
   "description": "OpenRouter for both voice directions: provider switches, model, voice, playback volume and a preview.",
   "icon": "AudioLines",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "tab": { "path": "/openrouter-voice", "position": "after:voice" },
   "entry": "dist/index.js",
   "css": "dist/style.css",

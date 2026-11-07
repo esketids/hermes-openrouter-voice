@@ -32,6 +32,8 @@ tts:
     model: deepgram/aura-2
     voice: aura-2-thalia-en            # voices are MODEL-SPECIFIC
     speed: 1.0                         # 0.25-4.0
+    response_format: mp3                # mp3 (default) | pcm for PCM-only models
+    pcm_sample_rate: 24000              # how to read a pcm response
 ```
 
 The verified defaults are `openai/whisper-large-v3`, and `deepgram/aura-2` + `aura-2-thalia-en`, which
@@ -62,6 +64,15 @@ a montage is self-labelling — the API publishes no preview URLs.
 only 0.7-1.5; `qwen/*` rejects it entirely), otherwise applied as a local pitch-preserving time-stretch via
 `ffmpeg atempo`. Without ffmpeg the rate is sent to the API only.
 
+`tts.openrouter.response_format` selects what the model returns. `mp3` is the default and what Hermes
+plays; some models — the `google/gemini-3.x-tts` family, for example — reject mp3 and require `pcm`. A
+PCM response is read as **signed 16-bit little-endian mono** at `tts.openrouter.pcm_sample_rate`
+(default `24000`; it says how to interpret the bytes, not what to request) and converted to mp3 with
+ffmpeg before it is written, so playback, speed and volume handling are unchanged. The conversion needs
+ffmpeg built with `libmp3lame`; without it the call fails before the billable request instead of writing
+raw PCM into an `.mp3`. The path is model-agnostic — there is no allowlist. `python models.py --sample`
+uses the configured format, so set `response_format: pcm` before sampling a PCM-only model.
+
 Measured against the live API rather than assumed — the things most likely to surprise you:
 
 | Constraint | Detail |
@@ -70,7 +81,7 @@ Measured against the live API rather than assumed — the things most likely to 
 | `meta/muse-voice-transcribe-1.0` | requires **16 or 24 kHz mono WAV**; 22.05 kHz is a live 400 |
 | Containers | every other model accepts MP3/WebM; the desktop records WebM/Opus, which needs ffmpeg to reach a WAV-only model |
 | `hexgrad/kokoro-82m` | returns **only the first sentence** |
-| `google/gemini-3.1-flash-tts-preview` | rejects mp3 and demands `pcm` |
+| `google/gemini-3.1-flash-tts-preview` | rejects mp3 and demands `pcm` — set `tts.openrouter.response_format: pcm` |
 
 ## In the desktop GUI
 
@@ -150,12 +161,12 @@ default *and say so*, rather than switching silently.
 
 ```bash
 $PY ~/.hermes/plugins/openrouter-voice/transcribe.py --config ~/.hermes/config.yaml clip.wav
-python -m pytest tests/ -q          # audio normaliser: downmix, resample, idempotence
+python -m pytest tests/ -q          # audio normaliser, PCM conversion (ffmpeg), speed, volume
 ```
 
 ```
 __init__.py      register(ctx) -> registers BOTH providers
-common.py        credentials, profile-aware config, WAV normalise/resample, HTTP
+common.py        credentials, profile-aware config, WAV normalise/resample, PCM->MP3, HTTP
 stt_core.py      transcription logic (no Hermes imports)     stt.py   provider wrapper
 tts_core.py      synthesis logic (no Hermes imports)         tts.py   provider wrapper
 transcribe.py / speak.py   command-provider shims (GUI selectability)
